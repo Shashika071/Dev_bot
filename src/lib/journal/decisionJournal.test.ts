@@ -1,8 +1,11 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   appendMilestone,
   emptyJournal,
   journalCandleTime,
+  loadJournal,
+  saveJournal,
+  JOURNAL_KEY,
   markUnanswered,
   setupKey,
   summarizeJournal,
@@ -46,6 +49,28 @@ function snap(kind: MilestoneSnapshot['kind'], over: Partial<MilestoneSnapshot> 
 }
 
 describe('decision journal', () => {
+  it('retains earlier setups and pending buys after 400 newer records', () => {
+    const oldest = snap('buy', { execution: { contractId: 42, entrySpot: null, barrier: '+0.01',
+      buyPrice: 1, payout: 1.05, profit: null, status: 'open' } })
+    let state = appendMilestone(emptyJournal(), oldest)
+    for (let i = 1; i <= 401; i++) {
+      const next = snap('near_3_4')
+      next.m1.candleTime += i * 60
+      state = appendMilestone(state, next)
+    }
+    const memory = new Map<string, string>()
+    const storage = { getItem: (key: string) => memory.get(key) ?? null,
+      setItem: (key: string, value: string) => memory.set(key, value) }
+    vi.stubGlobal('localStorage', storage)
+    try {
+      expect(saveJournal(state)).toBe(true)
+      expect(memory.has(JOURNAL_KEY)).toBe(true)
+      expect(loadJournal().setups).toHaveLength(402)
+      expect(summarizeJournal(loadJournal()).pendingContracts).toBe(1)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
   it('keeps a confirmed signal under its original candle after live setup advances', () => {
     expect(journalCandleTime('CONFIRMED', 960, 1020)).toBe(960)
     expect(journalCandleTime('FORMING', 1020, 1020)).toBe(1020)
@@ -117,6 +142,22 @@ describe('decision journal', () => {
     }))
     expect(state.setups[0]!.disposition).toBe('open')
     expect(summarizeJournal(state).taken).toBe(0)
+  })
+
+  it('tracks the same contract number on two accounts without mixing their currencies', () => {
+    const execution = { contractId: 42, entrySpot: null, barrier: '+0.01', buyPrice: 1, payout: 1.04,
+      profit: null, status: 'open', currency: 'USD' }
+    let state = appendMilestone(emptyJournal(), snap('buy', { accountId: 'A', execution }))
+    state = appendMilestone(state, snap('buy', { accountId: 'B', execution: { ...execution, currency: 'EUR' } }))
+    state = appendMilestone(state, snap('settlement', {
+      accountId: 'A', execution: { ...execution, profit: 0.04, status: 'won' },
+    }))
+    expect(summarizeJournal(state).pendingContracts).toBe(1)
+    state = appendMilestone(state, snap('settlement', {
+      accountId: 'B', execution: { ...execution, currency: 'EUR', profit: -1, status: 'lost' },
+    }))
+    expect(summarizeJournal(state)).toMatchObject({ pendingContracts: 0, settledPnl: null,
+      settledPnlByAccount: { 'A · USD': 0.04, 'B · EUR': -1 } })
   })
 
   it('routes settlement to the original click by attempt and counts its P/L once', () => {

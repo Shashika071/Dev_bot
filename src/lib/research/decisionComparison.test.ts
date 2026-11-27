@@ -37,6 +37,32 @@ function skipSnapshot(): MilestoneSnapshot {
 }
 
 describe('compareC5Decisions', () => {
+  it('keeps opposite-side purchases out of the C5 comparison, including their broker P/L', () => {
+    const m = skipSnapshot()
+    const id = setupKey(m.m1.candleTime, m.m1.side)
+    const purchase = (clickedSide: 'RISE' | 'FALL', contractId: number) => ({
+      ...m, kind: 'buy' as const, clickedSide, attemptId: String(contractId),
+      execution: { contractId, entrySpot: 100, barrier: clickedSide === 'RISE' ? '+0.01' : '-0.01',
+        buyPrice: 1, payout: 1.02, profit: null, status: 'open', currency: 'USD' },
+    })
+    const opposite = purchase('FALL', 10)
+    const same = purchase('RISE', 11)
+    const settlement = (buy: ReturnType<typeof purchase>, profit: number): MilestoneSnapshot => ({
+      ...buy, kind: 'settlement', execution: { ...buy.execution, profit, status: 'sold' },
+    })
+    const baseline: C5Baseline[] = [{ id, quoted: 'hit', paperPnl: 0.02, resolvedAt: 1200 }]
+    const journal: DecisionJournalState = {
+      version: 2, storageError: false,
+      setups: [{ id, side: 'RISE', candleTime: 960, createdAt: 1001, disposition: 'taken', legacy: false,
+        milestones: [opposite, settlement(opposite, -1)] }],
+    }
+    expect(compareC5Decisions(baseline, journal)).toMatchObject({ groups: [], oppositeOnly: 1, unanswered: 0 })
+    journal.setups[0]!.milestones.push(same, settlement(same, 0.02))
+    expect(compareC5Decisions(baseline, journal)).toMatchObject({
+      oppositeOnly: 0, unanswered: 0, groups: [{ taken: true, hits: 1, brokerTrades: 1,
+        brokerByAccount: { 'Unspecified account · USD': 0.02 } }],
+    })
+  })
   it('matches a browser skip to the research candle key and reports an avoided miss', () => {
     const snapshot = skipSnapshot()
     const id = setupKey(snapshot.m1.candleTime, snapshot.m1.side)

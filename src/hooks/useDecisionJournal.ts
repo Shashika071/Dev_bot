@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { ConfirmationFlags } from '../lib/types'
+import type { ConfirmationFlags, SignalEvaluation } from '../lib/types'
 import type { EntryDisplay } from '../lib/strategy/entryDisplay'
 import type { LiveSetupConfidence } from '../lib/strategy/liveConfidence'
 import type { MultiTimeframeContext } from '../lib/timeframes/timeframeContext'
@@ -20,12 +20,15 @@ import {
 } from '../lib/journal/decisionJournal'
 
 function tfSnap(ctx: MultiTimeframeContext, which: 'm5' | 'm15'): TfSnapshot {
-  return freezeClosedContextSnapshot(ctx[which])
+  const card = ctx[which]
+  return { ...freezeClosedContextSnapshot(card), formingReading: card.forming ? { ...card.forming } : null }
 }
 
 function buildSnapshot(opts: {
   kind: MilestoneSnapshot['kind']
   attemptId?: string
+  setupId?: string | null
+  clickedSide?: 'RISE' | 'FALL'
   accountId?: string
   side: 'RISE' | 'FALL'
   candleTime: number
@@ -45,6 +48,8 @@ function buildSnapshot(opts: {
   return {
     kind: opts.kind,
     attemptId: opts.attemptId,
+    setupId: opts.setupId,
+    clickedSide: opts.clickedSide,
     accountId: opts.accountId,
     frozenAtEpoch: opts.nowSec,
     receiptEpoch: opts.tickEpoch ?? opts.nowSec,
@@ -84,6 +89,7 @@ function attemptOrigin(
 
 export function useDecisionJournal(opts: {
   entry: EntryDisplay
+  confirmed: SignalEvaluation | null
   liveSetup: LiveSetupConfidence
   context: MultiTimeframeContext
   side: 'RISE' | 'FALL' | null
@@ -92,7 +98,7 @@ export function useDecisionJournal(opts: {
   tickEpoch: number | null
   nowSec: number
 }) {
-  const { entry, liveSetup, context, side, candleTime, price, tickEpoch, nowSec } = opts
+  const { entry, confirmed, liveSetup, context, side, candleTime, price, tickEpoch, nowSec } = opts
   const [journal, setJournal] = useState<DecisionJournalState>(() => loadJournal())
   const journalRef = useRef(journal)
   const latestRef = useRef(opts)
@@ -174,7 +180,8 @@ export function useDecisionJournal(opts: {
       }
     }
 
-    if (entry.state === 'CONFIRMED' && entry.side === side) {
+    if (entry.state === 'CONFIRMED' && entry.side === side
+      && confirmed?.time === candleTime && confirmed.final === side && confirmed.isQualified) {
       const key = `${idBase}:qualify_4_4_confirmed`
       if (!seenRef.current.has(key)) {
         seenRef.current.add(key)
@@ -188,14 +195,14 @@ export function useDecisionJournal(opts: {
           passed: 4,
           forming: false,
           state: 'CONFIRMED',
-          flags: setup.flags,
+          flags: confirmed.confirmations,
           missingCondition: null,
           context,
         })
         append(snap)
       }
     }
-  }, [side, candleTime, entry.state, entry.side, liveSetup, context, price, nowSec, tickEpoch, append])
+  }, [side, candleTime, entry.state, entry.side, confirmed, liveSetup, context, price, nowSec, tickEpoch, append])
 
   const recordSkip = useCallback((reason: string) => {
     if (!side || candleTime == null) return
@@ -205,18 +212,18 @@ export function useDecisionJournal(opts: {
       side,
       candleTime,
       price,
-      nowSec,
+      nowSec: Date.now() / 1000,
       tickEpoch,
-      passed: setup.passed,
-      forming: liveSetup.forming,
+      passed: entry.state === 'CONFIRMED' ? 4 : setup.passed,
+      forming: entry.state !== 'CONFIRMED' && liveSetup.forming,
       state: entry.state === 'CONFIRMED' ? 'CONFIRMED' : entry.state === 'FORMING' ? 'FORMING' : 'WATCHING',
-      flags: setup.flags,
-      missingCondition: missingConditionLabel(setup),
+      flags: entry.state === 'CONFIRMED' ? confirmed?.confirmations ?? null : setup.flags,
+      missingCondition: entry.state === 'CONFIRMED' ? null : missingConditionLabel(setup),
       context,
       skipReason: reason.trim() || undefined,
     })
     append(snap)
-  }, [side, candleTime, liveSetup, entry.state, context, price, nowSec, tickEpoch, append])
+  }, [side, candleTime, confirmed, liveSetup, entry.state, context, price, tickEpoch, append])
 
   const recordManualClick = useCallback((
     clickSide: 'RISE' | 'FALL',
@@ -225,22 +232,27 @@ export function useDecisionJournal(opts: {
   ) => {
     const latest = latestRef.current
     const ct = latest.candleTime ?? Math.floor(latest.nowSec / 60) * 60
-    const setup = clickSide === 'RISE' ? latest.liveSetup.rise : latest.liveSetup.fall
+    const referenceSide = latest.side ?? clickSide
+    const setup = referenceSide === 'RISE' ? latest.liveSetup.rise : latest.liveSetup.fall
+    const closed = latest.entry.state === 'CONFIRMED' && latest.confirmed?.time === ct
+      && latest.confirmed.final === referenceSide && latest.confirmed.isQualified ? latest.confirmed : null
     const snap = buildSnapshot({
       kind: 'manual_click',
       attemptId,
-      side: clickSide,
+      side: referenceSide,
+      clickedSide: clickSide,
+      setupId: latest.side && latest.candleTime != null ? setupKey(ct, latest.side) : null,
       candleTime: ct,
       price: latest.price,
-      nowSec: latest.nowSec,
+      nowSec: Date.now() / 1000,
       tickEpoch: latest.tickEpoch,
-      passed: setup.passed,
-      forming: latest.liveSetup.forming,
+      passed: closed ? 4 : setup.passed,
+      forming: !closed && latest.liveSetup.forming,
       state: latest.entry.state === 'CONFIRMED'
         ? 'CONFIRMED'
         : latest.entry.state === 'FORMING' ? 'FORMING' : 'WATCHING',
-      flags: setup.flags,
-      missingCondition: missingConditionLabel(setup),
+      flags: closed?.confirmations ?? setup.flags,
+      missingCondition: closed ? null : missingConditionLabel(setup),
       context: latest.context,
       quote,
     })
@@ -263,7 +275,7 @@ export function useDecisionJournal(opts: {
       kind,
       attemptId: payload.attemptId,
       accountId: payload.accountId ?? origin.accountId,
-      frozenAtEpoch: latest.nowSec,
+      frozenAtEpoch: Date.now() / 1000,
       receiptEpoch: latest.tickEpoch ?? latest.nowSec,
       price: payload.execution?.entrySpot ?? latest.price,
       execution: payload.execution,

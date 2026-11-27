@@ -4,6 +4,7 @@ import type { TradingMessage } from './tradingClient'
 const PREFIX = 'v100_contract_v1:'
 
 export type TrackedContract = {
+  contractType?: 'ONETOUCH' | 'CALL' | 'PUT'
   accountId: string
   contractId: number
   source: 'manual' | 'auto'

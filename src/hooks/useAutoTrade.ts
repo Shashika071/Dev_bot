@@ -34,6 +34,7 @@ const HISTORY_KEY = 'v100_trade_history_v1'
 const HISTORY_MAX = 500
 
 export type TradeLogRow = {
+  contractType?: 'ONETOUCH' | 'CALL' | 'PUT'
   id: string
   at: number
   signal: FinalSignal
@@ -78,7 +79,7 @@ function saveTradeHistory(rows: TradeLogRow[]) {
 }
 
 export function exportTradeHistoryCsv(rows: TradeLogRow[]): string {
-  const header = 'utc,signal,barrier,ok,contract_id,buy_price,payout,entry_spot,profit,settled,source,message,signal_candle_utc,absolute_barrier,account_id,attempt_id'
+  const header = 'utc,signal,barrier,ok,contract_id,buy_price,payout,entry_spot,profit,settled,source,message,signal_candle_utc,absolute_barrier,account_id,attempt_id,contract_type'
   const lines = rows.map((r) => {
     const utc = new Date(r.at).toISOString()
     const msg = `"${r.message.replaceAll('"', '""')}"`
@@ -86,7 +87,7 @@ export function exportTradeHistoryCsv(rows: TradeLogRow[]): string {
     return [
       utc, r.signal, r.barrier, r.ok ? '1' : '0', r.contractId ?? '',
       r.buyPrice ?? '', r.payout ?? '', r.entrySpot ?? '', r.profit ?? '',
-      r.settled ? '1' : '0', r.source ?? '', msg, candleUtc, r.absoluteBarrier ?? '', r.accountId ?? '', r.attemptId ?? '',
+      r.settled ? '1' : '0', r.source ?? '', msg, candleUtc, r.absoluteBarrier ?? '', r.accountId ?? '', r.attemptId ?? '', r.contractType ?? 'ONETOUCH',
     ].join(',')
   })
   return [header, ...lines].join('\n')
@@ -288,7 +289,7 @@ export function useAutoTrade(symbol: string) {
   const [balance, setBalance] = useState<number | null>(null)
   const [currency, setCurrency] = useState(prefs0.currency)
   const [log, setLog] = useState<TradeLogRow[]>(() => loadTradeHistory())
-  const [liveQuote, setLiveQuote] = useState<QuoteDisplay>({
+  const [liveQuote, setLiveQuote] = useState<QuoteDisplay & { requestKey?: string }>({
     available: false,
     reason: 'Quote unavailable',
   })
@@ -730,40 +731,43 @@ export function useAutoTrade(symbol: string) {
     if (!side) setLiveQuote({ available: false, reason: 'Quote unavailable' })
   }, [])
 
+  const quoteStake = useFullStake ? (balance == null ? null : floorStake(balance)) : stake
+  const quoteKey = JSON.stringify([quoteSide, accountId, symbol, currency, quoteStake, barrierAbs, duration, durationUnit])
+
+  function quoteForSide(side: 'RISE' | 'FALL' | null): QuoteDisplay {
+    const age = liveQuote.available ? Date.now() / 1000 - liveQuote.responseEpoch : Infinity
+    if (!side || side !== quoteSide || status !== 'CONNECTED' || liveQuote.requestKey !== quoteKey
+        || age < 0 || age > QUOTE_MAX_AGE_SEC) return { available: false, reason: 'Quote unavailable' }
+    return liveQuote
+  }
+
   // Throttled display quote for the current watch/active side (never buys).
   useEffect(() => {
     let cancelled = false
     const tick = async () => {
-      const side = quoteSideRef.current
+      const side = quoteSide
       const client = clientRef.current
-      const s = settingsRef.current
-      if (!side || !client || client.connectionStatus !== 'CONNECTED') {
+      if (!side || !client || client.connectionStatus !== 'CONNECTED' || sessionRef.current?.accountId !== accountId
+          || quoteStake == null || quoteStake < MIN_STAKE) {
         if (!cancelled) setLiveQuote({ available: false, reason: 'Quote unavailable' })
         return
       }
       try {
-        const barrier = formatTouchBarrier(s.barrierAbs, side === 'RISE' ? 1 : -1)
-        let tradeStake = s.stake
-        if (s.useFullStake && typeof balance === 'number' && balance > 0) {
-          tradeStake = Math.max(0.35, Math.floor(balance * 100) / 100)
-        }
+        const barrier = formatTouchBarrier(barrierAbs, side === 'RISE' ? 1 : -1)
+        const requestedAt = Date.now() / 1000
         const quoted = await proposeOneTouch(client, {
-          symbol: s.symbol,
-          currency: s.currency,
-          stake: tradeStake,
-          barrierAbs: s.barrierAbs,
-          duration: s.duration,
-          durationUnit: s.durationUnit,
+          symbol, currency, stake: quoteStake, barrierAbs, duration, durationUnit,
           mode: 'signal',
         }, barrier)
         if (cancelled || quoteSideRef.current !== side) return
-        setLiveQuote(quoteEconomicsFromProposal({
+        const economics = quoteEconomicsFromProposal({
           ask: quoted.ask,
           payout: quoted.payout,
           barrier: quoted.barrier,
-          responseEpoch: quoted.responseEpoch,
+          responseEpoch: Math.min(requestedAt, quoted.responseEpoch),
           nowSec: Date.now() / 1000,
-        }))
+        })
+        setLiveQuote({ ...economics, requestKey: quoteKey })
       } catch {
         if (!cancelled) setLiveQuote({ available: false, reason: 'Quote unavailable' })
       }
@@ -771,7 +775,7 @@ export function useAutoTrade(symbol: string) {
     void tick()
     const id = window.setInterval(() => { void tick() }, 2500)
     return () => { cancelled = true; clearInterval(id) }
-  }, [quoteSide, status, barrierAbs, duration, durationUnit, stake, useFullStake, currency, balance, symbol])
+  }, [quoteSide, status, barrierAbs, duration, durationUnit, quoteStake, accountId, currency, symbol, quoteKey])
 
   // Age out stale quotes on the 1s clock used by App.
   useEffect(() => {
@@ -1186,7 +1190,7 @@ export function useAutoTrade(symbol: string) {
     disconnect,
     onTradeSignal,
     placeManualTrade,
-    liveQuote,
+    quoteForSide,
     setQuoteSide,
     setOnSettlement,
     acknowledgeSettlement,

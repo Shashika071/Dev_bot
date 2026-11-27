@@ -802,9 +802,10 @@ export function ResearchTab({
             <div>Pending contracts: <span className="text-slate-100">{journalSummary.pendingContracts}</span></div>
             <div>
               Settled P&amp;L:{' '}
-              <span className="text-slate-100">
-                {journalSummary.settledPnl == null ? '—' : journalSummary.settledPnl.toFixed(2)}
-              </span>
+              {Object.entries(journalSummary.settledPnlByAccount).length === 0 ? '—' :
+                Object.entries(journalSummary.settledPnlByAccount).map(([account, pnl]) => (
+                  <div key={account} className="text-slate-100">{account}: {pnl.toFixed(2)}</div>
+                ))}
             </div>
           </div>
           <div className="mt-3 border-t border-slate-800 pt-3">
@@ -822,8 +823,9 @@ export function ResearchTab({
             ) : (
               <>
                 <div className="mt-2 text-[11px] text-slate-400">
-                  Matching outcomes: {decisionBaselines.length - decisionComparison.unanswered}
+                  Matching outcomes: {decisionBaselines.length - decisionComparison.unanswered - decisionComparison.oppositeOnly}
                   {' · '}unanswered: {decisionComparison.unanswered}
+                  {decisionComparison.oppositeOnly > 0 && ` · opposite-direction purchases only: ${decisionComparison.oppositeOnly}`}
                 </div>
                 <div className="mt-2 grid gap-2 md:grid-cols-2">
                   {decisionComparison.groups.map((group) => {

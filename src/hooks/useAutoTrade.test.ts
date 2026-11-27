@@ -86,6 +86,24 @@ beforeEach(() => {
 })
 afterEach(() => { cleanup(); vi.useRealTimers() })
 
+it('only exposes a fresh quote for the clicked side and current contract settings', async () => {
+  savePrefs()
+  const { result } = renderHook(() => useAutoTrade('R_100'))
+  await flush()
+  fake.request.mockResolvedValueOnce({ proposal: { id: 'quote', ask_price: 1, payout: 1.05 } })
+  act(() => result.current.setQuoteSide('RISE'))
+  await flush()
+  expect(result.current.quoteForSide('RISE').available).toBe(true)
+  expect(result.current.quoteForSide('FALL').available).toBe(false)
+  vi.setSystemTime((now + 6) * 1000)
+  expect(result.current.quoteForSide('RISE').available).toBe(false)
+  vi.setSystemTime(now * 1000)
+  fake.request.mockImplementationOnce(() => new Promise(() => {}))
+  act(() => result.current.setDuration(23))
+  expect(result.current.quoteForSide('RISE').available).toBe(false)
+  expect(buys()).toHaveLength(0)
+})
+
 it('restores the saved connection under StrictMode and sends one C5 auto order', async () => {
   savePrefs()
   const { result } = renderHook(() => useAutoTrade('R_100'), {

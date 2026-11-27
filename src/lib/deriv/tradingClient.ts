@@ -3,6 +3,16 @@ import { getTradingWsUrl } from './tradingAuth'
 
 export type TradingMessage = Record<string, unknown>
 
+export class BrokerRequestError extends Error {
+  readonly brokerRejected = true
+  readonly code: string
+  constructor(message: string, code: string) {
+    super(message)
+    this.code = code
+    this.name = 'BrokerRequestError'
+  }
+}
+
 type Pending = {
   resolve: (msg: TradingMessage) => void
   reject: (err: Error) => void
@@ -106,7 +116,7 @@ export class DerivTradingClient {
           clearTimeout(p.timer)
           if (msg.error && typeof msg.error === 'object') {
             const err = msg.error as { message?: string; code?: string }
-            p.reject(new Error(err.message || err.code || 'Trading API error'))
+            p.reject(new BrokerRequestError(err.message || err.code || 'Trading API error', err.code || 'Unknown'))
           } else {
             p.resolve(msg)
           }

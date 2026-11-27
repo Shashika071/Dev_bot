@@ -66,7 +66,7 @@ export function TradeHistory({
                 <th className="px-2 py-1.5">Time (UTC)</th>
                 <th className="px-2 py-1.5">Signal candle (UTC)</th>
                 <th className="px-2 py-1.5">Side</th>
-                <th className="px-2 py-1.5">Barrier</th>
+                <th className="px-2 py-1.5">Contract type</th>
                 <th className="px-2 py-1.5">Buy</th>
                 <th className="px-2 py-1.5">Payout</th>
                 <th className="px-2 py-1.5">P/L</th>
@@ -95,7 +95,7 @@ export function TradeHistory({
                   >
                     {r.signal}
                   </td>
-                  <td className="px-2 py-1.5 tabular-nums">{r.barrier}</td>
+                  <td className="px-2 py-1.5 tabular-nums">{r.contractType === 'CALL' || r.contractType === 'PUT' ? 'Rise/Fall' : `Touch ${r.barrier}`}</td>
                   <td className="px-2 py-1.5 tabular-nums">{r.buyPrice != null ? r.buyPrice.toFixed(2) : '—'}</td>
                   <td className="px-2 py-1.5 tabular-nums">{r.payout != null ? r.payout.toFixed(2) : '—'}</td>
                   <td className={`px-2 py-1.5 tabular-nums ${r.profit != null && r.profit >= 0 ? 'text-emerald-400' : r.profit != null ? 'text-rose-300' : 'text-slate-500'}`}>

@@ -29,8 +29,8 @@ export function VpsAutoPanel() {
   if (!reachable) {
     return (
       <p className="mt-3 text-[11px] text-slate-500">
-        Server worker offline — Auto works in this browser tab only until you redeploy{' '}
-        <span className="text-slate-300">autotrade</span>.
+        Server worker unavailable. Browser Auto can run when this account is owned by the browser. Deploy{' '}
+        <span className="text-slate-300">autotrade</span> for operation with the tab closed.
       </p>
     )
   }
@@ -45,6 +45,7 @@ export function VpsAutoPanel() {
   }
 
   const on = status.autoEnabled === true
+  if (status.protocolVersion !== 3) return <p className="mt-3 text-sm text-amber-300">Deploy the updated Rise/Fall worker before enabling server Auto.</p>
   const lastBuy = status.log?.find((r) => r.ok && r.message.includes('Bought'))
 
   return (

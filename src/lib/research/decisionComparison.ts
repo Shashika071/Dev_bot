@@ -36,11 +36,19 @@ export function compareC5Decisions(
   const decisions = new Map(journal?.setups.filter(s => !s.legacy).map(s => [s.id, s]))
   const groups = new Map<string, DecisionGroup>()
   let unanswered = 0
+  let oppositeOnly = 0
   for (const baseline of baselines) {
     const setup = decisions.get(baseline.id)
-    const buy = setup?.milestones.find(m => m.kind === 'buy' && m.execution?.contractId != null)
-    const skip = setup?.milestones.find(m => m.kind === 'skip')
-    if (!setup || (!buy && !skip)) { unanswered++; continue }
+    if (!setup) { unanswered++; continue }
+    const buys = setup.milestones.filter(m => m.kind === 'buy' && m.execution?.contractId != null)
+    // Earlier v2 snapshots put the clicked side in m1.side.
+    const buy = buys.find(m => (m.clickedSide ?? m.m1.side) === setup.side)
+    const skip = setup.milestones.find(m => m.kind === 'skip')
+    if (!buy && !skip) {
+      if (buys.length > 0) oppositeOnly++
+      else unanswered++
+      continue
+    }
     const click = buy && setup.milestones.find(m => m.kind === 'manual_click' && m.attemptId === buy.attemptId)
     const reason = buy ? 'Taken' : skip!.skipReason || 'Skip without a reason'
     const key = buy ? 'taken' : `skip:${reason}`
@@ -63,10 +71,11 @@ export function compareC5Decisions(
     }
     for (const milestone of setup.milestones) {
       if (milestone.kind !== 'settlement' || milestone.execution?.profit == null) continue
+      if (!buy || (milestone.clickedSide ?? milestone.m1.side) !== setup.side) continue
       const account = `${milestone.accountId ?? 'Unspecified account'} · ${milestone.execution.currency ?? 'unspecified currency'}`
       group.brokerByAccount[account] = (group.brokerByAccount[account] ?? 0) + milestone.execution.profit
       group.brokerTrades++
     }
   }
-  return { unanswered, groups: [...groups.values()] }
+  return { unanswered, oppositeOnly, groups: [...groups.values()] }
 }

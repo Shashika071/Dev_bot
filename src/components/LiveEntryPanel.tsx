@@ -93,6 +93,9 @@ export function LiveEntryPanel({
           <div className="mt-2 grid grid-cols-2 gap-2 text-xs">
             <div><span className="text-slate-500">If it wins</span><p className="font-mono text-emerald-300">+{quote.winGain.toFixed(2)}</p></div>
             <div><span className="text-slate-500">If it misses</span><p className="font-mono text-rose-300">−{quote.maxLoss.toFixed(2)}</p></div>
+            <p className="col-span-2 text-slate-300">{quote.winGain > 0
+              ? `At this quote, one loss costs the gain from ${(quote.maxLoss / quote.winGain).toLocaleString('en-US', { maximumFractionDigits: 2 })} wins.`
+              : 'At this quote, a win returns the purchase price with zero gain.'}</p>
             <div className="col-span-2"><span className="text-slate-500">Break-even win rate</span><p className="font-mono text-slate-200">{formatBreakEven(quote.breakEven)} <span className="text-slate-500">(buy ÷ payout — not a forecast)</span></p></div>
           </div>
         ) : (

@@ -3,10 +3,9 @@
  * Snapshots are frozen at first write; later candles never rewrite them.
  */
 import type { ConfirmationFlags } from '../types'
-import type { Agreement, CandleBehavior, TfTrend, ZoneDistance } from '../timeframes/timeframeContext'
+import type { Agreement, CandleBehavior, FormingTfReading, TfTrend, ZoneDistance } from '../timeframes/timeframeContext'
 
 export const JOURNAL_KEY = 'v100_decision_journal_v1'
-export const JOURNAL_MAX_SETUPS = 400
 
 export type JournalMilestone =
   | 'near_3_4'
@@ -31,12 +30,16 @@ export type TfSnapshot = {
   agreementReason: string | null
   candleTime: number | null
   forming: boolean
+  formingReading?: FormingTfReading | null
 }
 
 export type MilestoneSnapshot = {
   kind: JournalMilestone
   /** One ID per button click; shared by its rejection/buy/settlement records. */
   attemptId?: string
+  /** A null setup link denotes a manual trade outside a watched C5 signal. */
+  setupId?: string | null
+  clickedSide?: 'RISE' | 'FALL'
   accountId?: string
   frozenAtEpoch: number
   receiptEpoch: number
@@ -66,6 +69,7 @@ export type MilestoneSnapshot = {
     contractId: number | null
     entrySpot: number | null
     barrier: string | null
+    absoluteBarrier?: number | null
     buyPrice: number | null
     payout: number | null
     profit: number | null
@@ -138,7 +142,7 @@ export function saveJournal(state: DecisionJournalState): boolean {
   try {
     localStorage.setItem(
       JOURNAL_KEY,
-      JSON.stringify({ version: 2, setups: state.setups.slice(0, JOURNAL_MAX_SETUPS) }),
+      JSON.stringify({ version: 2, setups: state.setups }),
     )
     return true
   } catch {
@@ -152,10 +156,15 @@ function milestoneIdentity(snapshot: MilestoneSnapshot): string {
   }
   if (snapshot.kind === 'buy' || snapshot.kind === 'settlement') {
     const contractId = snapshot.execution?.contractId
-    if (contractId != null) return `${snapshot.kind}:contract:${contractId}`
+    if (contractId != null) return `${snapshot.kind}:contract:${snapshot.accountId ?? ''}:${contractId}`
     return `${snapshot.kind}:attempt:${snapshot.attemptId ?? 'legacy'}`
   }
   return snapshot.kind
+}
+
+function snapshotKey(snapshot: MilestoneSnapshot): string {
+  if (snapshot.setupId === null && snapshot.attemptId) return `manual:${snapshot.attemptId}`
+  return snapshot.setupId ?? setupKey(snapshot.m1.candleTime, snapshot.m1.side)
 }
 
 function setupForSnapshot(
@@ -171,11 +180,12 @@ function setupForSnapshot(
   const contractId = snapshot.execution?.contractId
   if (contractId != null) {
     const byContract = state.setups.find((setup) =>
-      setup.milestones.some((milestone) => milestone.execution?.contractId === contractId),
+      setup.milestones.some((milestone) => milestone.execution?.contractId === contractId
+        && milestone.accountId === snapshot.accountId),
     )
     if (byContract) return byContract
   }
-  const id = setupKey(snapshot.m1.candleTime, snapshot.m1.side)
+  const id = snapshotKey(snapshot)
   return state.setups.find((setup) => setup.id === id)
 }
 
@@ -213,7 +223,7 @@ export function appendMilestone(
     )
     return { ...state, setups }
   }
-  const id = setupKey(snapshot.m1.candleTime, snapshot.m1.side)
+  const id = snapshotKey(snapshot)
   const disposition: SetupDisposition =
     snapshot.kind === 'skip' ? 'skipped'
       : snapshot.kind === 'buy' || snapshot.kind === 'settlement' ? 'taken'
@@ -229,7 +239,7 @@ export function appendMilestone(
   }
   return {
     ...state,
-    setups: [setup, ...state.setups].slice(0, JOURNAL_MAX_SETUPS),
+    setups: [setup, ...state.setups],
   }
 }
 
@@ -262,50 +272,43 @@ export function summarizeJournal(state: DecisionJournalState): {
   unanswered: number
   open: number
   settledPnl: number | null
+  settledPnlByAccount: Record<string, number>
   pendingContracts: number
 } {
   let taken = 0
   let skipped = 0
   let unanswered = 0
   let open = 0
-  let pnl = 0
-  let pnlN = 0
-  let pending = 0
+  const pnlByAccount = new Map<string, number>()
+  const buys = new Set<string>()
+  const settlements = new Map<string, MilestoneSnapshot>()
   for (const s of state.setups) {
     if (s.disposition === 'taken') taken += 1
     else if (s.disposition === 'skipped') skipped += 1
     else if (s.disposition === 'unanswered') unanswered += 1
     else open += 1
-    const settlements = new Map<number, MilestoneSnapshot>()
     for (const milestone of s.milestones) {
       const contractId = milestone.execution?.contractId
-      if (milestone.kind === 'settlement' && contractId != null) {
-        settlements.set(contractId, milestone)
-      }
+      if (contractId == null) continue
+      const contractKey = `${milestone.accountId ?? ''}:${contractId}`
+      if (milestone.kind === 'buy') buys.add(contractKey)
+      if (milestone.kind === 'settlement') settlements.set(contractKey, milestone)
     }
-    for (const settlement of settlements.values()) {
-      if (settlement.execution?.profit != null) {
-        pnl += settlement.execution.profit
-        pnlN += 1
-      }
-    }
-    const buyIds = new Set(
-      s.milestones
-        .filter((milestone) => milestone.kind === 'buy')
-        .map((milestone) => milestone.execution?.contractId)
-        .filter((contractId): contractId is number => contractId != null),
-    )
-    for (const contractId of buyIds) {
-      if (!settlements.has(contractId)) pending += 1
-    }
+  }
+  for (const [contractKey, settlement] of settlements) {
+    buys.delete(contractKey)
+    if (settlement.execution?.profit == null) continue
+    const account = `${settlement.accountId ?? 'Unspecified account'} · ${settlement.execution.currency ?? 'unspecified currency'}`
+    pnlByAccount.set(account, (pnlByAccount.get(account) ?? 0) + settlement.execution.profit)
   }
   return {
     taken,
     skipped,
     unanswered,
     open,
-    settledPnl: pnlN ? pnl : null,
-    pendingContracts: pending,
+    settledPnl: pnlByAccount.size === 1 ? [...pnlByAccount.values()][0]! : null,
+    settledPnlByAccount: Object.fromEntries(pnlByAccount),
+    pendingContracts: buys.size,
   }
 }
 
@@ -314,7 +317,7 @@ export function exportJournalCsv(state: DecisionJournalState): string {
     'setup_id', 'disposition', 'side', 'candle_time_utc', 'milestone', 'frozen_at_utc',
     'price', 'm1_passed', 'm1_state', 'm5_trend', 'm5_agreement', 'm15_trend', 'm15_agreement',
     'skip_reason', 'attempt_id', 'account_id', 'contract_id', 'entry_spot', 'barrier',
-    'buy_price', 'payout', 'profit', 'currency',
+    'buy_price', 'payout', 'profit', 'currency', 'clicked_side', 'absolute_barrier',
   ].join(',')
   const lines: string[] = [header]
   for (const s of state.setups) {
@@ -343,6 +346,8 @@ export function exportJournalCsv(state: DecisionJournalState): string {
         m.execution?.payout ?? '',
         m.execution?.profit ?? '',
         m.execution?.currency ?? '',
+        m.clickedSide ?? '',
+        m.execution?.absoluteBarrier ?? '',
       ].join(','))
     }
   }

@@ -93,6 +93,14 @@ function fixture(): Props {
 const render = (props: Props) => renderToStaticMarkup(createElement(LiveEntryPanel, props))
 
 describe('live entry panel financial states', () => {
+  it('shows the win gains consumed by one miss using the actual quote', () => {
+    const props = fixture()
+    props.quote = { available: true, ask: 10, payout: 10.40, winGain: 0.40, maxLoss: 10,
+      breakEven: 10 / 10.40, responseEpoch: 100, barrier: '+0.01' }
+    expect(render(props)).toContain('gain from 25 wins')
+    props.quote = { ...props.quote, payout: 10, winGain: 0, breakEven: 1 }
+    expect(render(props)).toContain('zero gain')
+  })
   it('WAIT hides stale entry and target references, even if supplied', () => {
     const props = fixture()
     props.liveSetup.rise.passed = 0

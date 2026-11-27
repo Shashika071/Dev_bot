@@ -4,6 +4,7 @@
  * All status/control calls require VITE_AUTO_API_TOKEN.
  */
 import { autoApiAuthHeaders, getAutoApiToken } from './autoApiAuth'
+import type { RecoveryState } from './recovery'
 
 function normalizeBase(raw: string | undefined): string {
   const v = (raw ?? '/auto-api').trim().replace(/\/$/, '')
@@ -15,6 +16,9 @@ export const AUTO_API_BASE = normalizeBase(
 )
 
 export type VpsAutoStatus = {
+  protocolVersion?: number
+  accountId?: string
+  recoveryState?: RecoveryState
   ok: boolean
   worker?: string
   symbol?: string
@@ -49,11 +53,12 @@ export type VpsAutoStatus = {
 export async function fetchVpsAutoStatus(signal?: AbortSignal): Promise<VpsAutoStatus | null> {
   try {
     const res = await fetch(`${AUTO_API_BASE}/status`, {
-      signal,
+      signal: signal ?? AbortSignal.timeout(8_000),
       headers: autoApiAuthHeaders(false),
     })
     if (!res.ok) return null
-    return await res.json() as VpsAutoStatus
+    const data = await res.json() as VpsAutoStatus
+    return data.ok === true && data.worker === 'autotrade' ? data : null
   } catch {
     return null
   }
@@ -62,8 +67,11 @@ export async function fetchVpsAutoStatus(signal?: AbortSignal): Promise<VpsAutoS
 /** Public liveness only — no secrets. Does not prove control auth. */
 export async function fetchVpsAutoHealth(signal?: AbortSignal): Promise<boolean> {
   try {
-    const res = await fetch(`${AUTO_API_BASE}/health`, { signal })
-    return res.ok
+    const res = await fetch(`${AUTO_API_BASE}/health`, { signal: signal ?? AbortSignal.timeout(8_000) })
+    if (!res.ok) return false
+    // A development server can return index.html with HTTP 200 for this path.
+    const data = await res.json() as { ok?: boolean }
+    return data.ok === true
   } catch {
     return false
   }
@@ -78,6 +86,7 @@ export async function postVpsAutoControl(
   }
   const res = await fetch(`${AUTO_API_BASE}${path}`, {
     method: 'POST',
+    signal: AbortSignal.timeout(45_000),
     headers: autoApiAuthHeaders(true),
     body: body ? JSON.stringify(body) : undefined,
   })
@@ -91,8 +100,17 @@ export type BrowserTradeSettingsPayload = {
   token: string
   accountId: string
   stake: number
-  useFullStake: boolean
-  barrierAbs: number
+  useFullStake?: boolean
+  barrierAbs?: number
+  protocolVersion?: number
+  contractType?: 'RISE_FALL'
+  strategyId?: 'C5_REACTOR'
+  baseStake?: number
+  targetProfit?: number
+  minNetReturn?: number
+  maxConsecutiveLosses?: number
+  recoveryState?: RecoveryState
+  symbol?: string
   duration: number
   durationUnit: string
   cooldownSec: number
@@ -102,22 +120,21 @@ export type BrowserTradeSettingsPayload = {
 
 /**
  * One Auto switch: push browser settings and enable/disable the VPS worker.
- * Returns null if the worker is not deployed / unreachable / unauthorized.
+ * Returns null only when public liveness cannot be verified. Control failures
+ * throw so callers retain VPS ownership after an ambiguous response.
  */
 export async function syncBrowserAutoToVps(
   on: boolean,
   settings: BrowserTradeSettingsPayload,
 ): Promise<VpsAutoStatus | null> {
-  if (!getAutoApiToken()) return null
   const healthy = await fetchVpsAutoHealth()
   if (!healthy) return null
-  try {
-    await postVpsAutoControl('/control/settings', {
-      ...settings,
-      autoEnabled: false,
-    })
-    return await postVpsAutoControl(on ? '/control/enable' : '/control/disable')
-  } catch {
-    return null
+  if (!getAutoApiToken()) throw new Error('VPS worker is reachable but its control token is missing')
+  if (!on) return postVpsAutoControl('/control/disable')
+  const current = await fetchVpsAutoStatus()
+  if (current?.protocolVersion !== 3) {
+    throw new Error('Deploy the Rise/Fall worker before enabling Auto')
   }
+  await postVpsAutoControl('/control/settings', { ...settings, autoEnabled: false })
+  return postVpsAutoControl('/control/enable')
 }
